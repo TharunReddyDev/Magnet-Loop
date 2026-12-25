@@ -2,8 +2,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Magnet Loop</title>
-<script data-goatcounter="https://rambo.goatcounter.com/count"
-        async src="//gc.zgo.at/count.js"></script>
+<script data-goatcounter="https://rambo.goatcounter.com/count" async src="https://gc.zgo.at/count.js"></script>
 <meta name="claude:search" content="A pass-and-play magnet game for friends on one phone. Players take turns dropping magnets inside a string loop; magnets that snap together go back to whoever set them off. First to get rid of all magnets wins.">
 <link href="https://fonts.googleapis.com/css2?family=Baloo+2:wght@500;800&display=swap" rel="stylesheet">
 <style>
@@ -22,6 +21,7 @@ button,select{font:inherit;padding:8px 18px;border-radius:99px;border:2px solid 
 dialog{border:0;border-radius:20px;padding:20px;max-width:320px;background:var(--bg);color:var(--ink);text-align:center}
 dialog::backdrop{background:#0009}
 dialog li{text-align:left;margin-bottom:6px}
+input{font:inherit;width:90%;padding:8px 14px;border-radius:99px;border:2px solid var(--btn);background:var(--bg);color:var(--ink)}
 </style>
 <main>
 <h1>Magnet Loop</h1>
@@ -30,6 +30,7 @@ dialog li{text-align:left;margin-bottom:6px}
 <button id="go">New game</button></p>
 <p><button id="on">Play online</button> <button id="inv" hidden>Copy invite link</button></p>
 <p><button id="hb">How to play</button></p>
+<p><input id="names" maxlength="80" placeholder="Names, e.g. Asha, Ravi (online: just yours)" aria-label="Player names"></p>
 <div id="scores"></div>
 <p id="msg" aria-live="polite"></p>
 <canvas id="c" width="600" height="600" aria-label="Playing area"></canvas>
@@ -50,17 +51,21 @@ function start(){
   loop=[...Array(80)].map((_,i)=>{const t=i/80*Math.PI*2,r=255+22*Math.sin(3*t+a)+12*Math.sin(5*t+b);return[300+r*Math.cos(t),300+r*Math.sin(t)]});
   hands=Array(online?conns.length+1:+$('n').value).fill(+$('m').value);
   mags=[];turn=0;busy=over=false;aim=null;
-  say('Player 1, drop your first magnet.');draw();
+  names=online?[typed()[0],...conns.map(c=>c.n)]:typed();
+  say(`${nm(0)}, drop your first magnet.`);draw();
 }
-let shown=false;
+let shown=false,names=[];
+const clean=t=>String(t).replace(/[<>&]/g,'').trim().slice(0,14);
+const typed=()=>$('names').value.split(',').map(clean);
+const nm=i=>names[i]||'Player '+(i+1);
 function say(t){
-  const w=t.match(/Player (\d) wins/);
-  if(w&&!shown){$('wt').textContent=`Player ${w[1]} wins!`;$('win').showModal()}
+  const w=t.match(/^(.*) wins!/);
+  if(w&&!shown){$('wt').textContent=`${w[1]} wins!`;$('win').showModal()}
   if(!w&&$('win').open)$('win').close();
   shown=!!w;
-  if(online)t+=` (You are P${me+1}.)`.repeat(host?0:1);
+  if(online)t+=` (You are ${nm(me)}.)`.repeat(host?0:1);
   $('msg').textContent=t;
-  $('scores').innerHTML=hands.map((h,i)=>`<span class="${i==turn?'on':''}">P${i+1}: ${h} left</span>`).join('');
+  $('scores').innerHTML=hands.map((h,i)=>`<span class="${i==turn?'on':''}">${nm(i)}: ${h} left</span>`).join('');
 }
 function inside(px,py){
   let c=false;
@@ -151,18 +156,18 @@ function finish(group){
   mags.forEach(m=>m.vx=m.vy=0);
   if(group.length>1){
     hands[turn]+=group.length;
-    text=`Snap! Player ${who} takes ${group.length} magnets.`;
+    text=`Snap! ${nm(turn)} takes ${group.length} magnets.`;
     const mine=mags;
     setTimeout(()=>{if(mags===mine){group.forEach(g=>mags.splice(mags.indexOf(g),1));next(text)}},700);
     return;
   }
-  if(!hands[turn]){over=true;busy=false;say(`Player ${who} wins! Tap New game to play again.`);draw();return}
+  if(!hands[turn]){over=true;busy=false;say(`${nm(turn)} wins! Tap New game to play again.`);draw();return}
   next('Safe!');
 }
-function next(t){turn=(turn+1)%hands.length;busy=false;say(`${t} Pass to player ${turn+1}.`);draw()}
+function next(t){turn=(turn+1)%hands.length;busy=false;say(`${t} Pass to ${nm(turn)}.`);draw()}
 let online=false,host=false,me=0,conns=[],link,invite='';
 function send(){
-  const data={loop,mags:mags.map(({x,y,r})=>({x,y,r})),hands,turn,busy,over,msg:$('msg').textContent};
+  const data={names,loop,mags:mags.map(({x,y,r})=>({x,y,r})),hands,turn,busy,over,msg:$('msg').textContent};
   conns.forEach((c,i)=>c.open&&c.send({...data,me:i+1}));
 }
 function fail(){$('msg').textContent='Could not connect. Ask for a new link, or try another network.'}
@@ -179,7 +184,7 @@ function hostRoom(){
       if(conns.length>=5)return c.close();
       conns.push(c);over=true;$('msg').textContent=`${conns.length+1} players here. Tap New game to start.`;send();
     });
-    c.on('data',d=>{if(turn===conns.indexOf(c)+1&&!busy&&!over)drop({x:+d.x,y:+d.y,r:+d.r})});
+    c.on('data',d=>{if(d.name!==undefined){c.n=clean(d.name);return}if(turn===conns.indexOf(c)+1&&!busy&&!over)drop({x:+d.x,y:+d.y,r:+d.r})});
     c.on('close',()=>{const i=conns.indexOf(c);if(i<0)return;conns.splice(i,1);over=true;$('msg').textContent='A player left. Tap New game.';send()});
   });
 }
@@ -190,7 +195,9 @@ function join(room){
   const peer=new Peer();peer.on('error',fail);
   peer.on('open',()=>{
     link=peer.connect(room,{reliable:true});
-    link.on('data',d=>{({loop,mags,hands,turn,busy,over,me}=d);say(d.msg);draw()});
+    const hello=()=>link.send({name:typed()[0]});
+    link.on('open',hello);$('names').onchange=hello;
+    link.on('data',d=>{({names,loop,mags,hands,turn,busy,over,me}=d);say(d.msg);draw()});
     link.on('close',()=>{over=true;$('msg').textContent='The host left the game.'});
   });
 }
