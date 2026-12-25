@@ -62,7 +62,7 @@ function start(){
 }
 function say(t){msg=t;render();draw()}
 function render(){
-  $('msg').textContent=msg+(guest()?(me<0?' You join the next game.':` You are ${nm(me)}.`):'');
+  $('msg').textContent=msg+(guest()&&players.length?(me<0?' You join the next game.':` You are ${nm(me)}.`):'');
   $('scores').innerHTML=players.map((p,i)=>`<span data-i="${i}" class="${i==turn&&!over?'on':''}">${nm(i)}: ${p.h} left</span>`).join('');
   if(win&&win!==shownWin){$('wt').textContent=`${win} wins! 🎉`;$('again').hidden=guest();$('win').showModal()}
   if(!win&&$('win').open)$('win').close();
@@ -203,8 +203,14 @@ function gone(c,why){
 function hostRoom(){
   online=host=true;me=0;over=true;win='';mags=[];players=[];$('on').hidden=true;$('nl').hidden=true;
   say('Connecting…');
-  const peer=new Peer();
-  peer.on('error',()=>say('Connection problem. Reload and try again, or try another network.'));
+  let code=load('room'),timer;
+  if(!code){code='magnetloop-'+Math.random().toString(36).slice(2,10);keep('room',code)}
+  const peer=new Peer(code);
+  peer.on('error',e=>{
+    if(e.type!=='unavailable-id')return say('Connection problem. Check your internet and reload.');
+    say('Your room is still closing. Retrying…');
+    clearInterval(timer);peer.destroy();setTimeout(hostRoom,5000);
+  });
   peer.on('disconnected',()=>peer.reconnect());
   peer.on('open',id=>{invite=location.origin+location.pathname+'?room='+id;$('inv').hidden=false;lobby('Send the invite link, then tap New game.');if(!mine)edit(-1)});
   peer.on('connection',c=>{
@@ -222,7 +228,7 @@ function hostRoom(){
     });
     c.on('close',()=>gone(c,'left'));
   });
-  setInterval(()=>{
+  timer=setInterval(()=>{
     const now=Date.now(),slept=now-last>8000;last=now;
     conns.slice().forEach(c=>{if(slept)c.seen=now;if(now-c.seen>15000)gone(c,'disconnected');else if(c.open)c.send({ping:1})});
   },3000);
@@ -231,13 +237,18 @@ function join(room){
   online=true;over=true;players=[];
   ['nl','ml','go','on'].forEach(i=>$(i).hidden=true);
   say('Joining…');
-  let seen=Date.now(),dead=false;
+  let seen=Date.now(),dead=false,joined=false;
   const lost=t=>{if(dead)return;dead=true;over=true;say(t)};
   const peer=new Peer();
-  peer.on('error',()=>lost('Could not join. Ask the host for a new link.'));
-  peer.on('open',()=>{
+  peer.on('error',e=>{
+    if(e.type!=='peer-unavailable')return lost('Could not join. Check your internet and reload.');
+    say('Waiting for the host to tap Play online…');setTimeout(connect,4000);
+  });
+  peer.on('open',()=>connect());
+  function connect(){
+    if(dead)return;
     link=peer.connect(room,{reliable:true,metadata:mine});
-    link.on('open',()=>{if(!mine)edit(-1);else say('Joined. Waiting for the host to start.')});
+    link.on('open',()=>{joined=true;seen=Date.now();if(!mine)edit(-1);else say('Joined. Waiting for the host to start.')});
     link.on('data',d=>{
       seen=Date.now();
       if(d.full)return lost('This room is full.');
@@ -246,8 +257,8 @@ function join(room){
       ({loop,mags,turn,busy,over,win,msg,me}=d);players=d.names.map((n,i)=>({n,h:d.hands[i]}));render();draw();
     });
     link.on('close',()=>lost('The host left the game.'));
-    setInterval(()=>{if(dead)return;if(Date.now()-seen>20000)lost('Lost the host. Reload to rejoin.');else if(link.open)link.send({ping:1})},3000);
-  });
+    setInterval(()=>{if(dead||!joined)return;if(Date.now()-seen>20000)lost('Lost the host. Reload to rejoin.');else if(link.open)link.send({ping:1})},3000);
+  }
   addEventListener('pagehide',()=>link&&link.open&&link.send({bye:1}));
 }
 $('ok').onclick=()=>{
