@@ -25,60 +25,74 @@ input{font:inherit;width:90%;padding:8px 14px;border-radius:99px;border:2px soli
 </style>
 <main>
 <h1>Magnet Loop</h1>
-<p><label>Players <select id="n"><option>2<option>3<option>4<option>5<option>6</select></label>
-<label>Magnets <select id="m"><option>6<option selected>8<option>12</select></label>
+<p><label id="nl">Players <select id="n"><option>2<option>3<option>4<option>5<option>6</select></label>
+<label id="ml">Magnets <select id="m"><option>6<option selected>8<option>12</select></label>
 <button id="go">New game</button></p>
-<p><button id="on">Play online</button> <button id="inv" hidden>Copy invite link</button></p>
-<p><button id="hb">How to play</button></p>
-<p><input id="names" maxlength="80" placeholder="Names, e.g. Asha, Ravi (online: just yours)" aria-label="Player names"> <button id="save">Save names</button></p>
+<p><button id="hb">How to play</button> <button id="on">Play online</button> <button id="inv" hidden>Copy invite link</button></p>
 <div id="scores"></div>
 <p id="msg" aria-live="polite"></p>
 <canvas id="c" width="600" height="600" aria-label="Playing area"></canvas>
-<p>Touch inside the string, slide to aim, lift to drop. Magnets that snap together are yours to take back. Empty your hand to win.</p>
+<p>Tap a name to rename or remove a player.</p>
 </main>
-<dialog id="who"><h2 id="whot"></h2><input id="whon" maxlength="14" aria-label="Your name"><p><button id="whook">Save</button> <button id="whoskip">Skip</button></p></dialog>
+<dialog id="who"><h2 id="whot">Your name</h2><input id="whon" maxlength="14" aria-label="Name"><p><button id="ok">Save</button> <button id="no">Close</button></p><button id="kick">Remove from game</button></dialog>
 <dialog id="help"><form method="dialog"><h2>How to play</h2><ol>
-<li>On your turn, touch inside the string, slide to aim and lift to drop.</li>
-<li>If magnets snap together, you take all the stuck ones back.</li>
-<li>If nothing snaps, the turn passes on.</li>
-<li>The first player with no magnets left wins.</li></ol><button>Got it</button></form></dialog>
-<dialog id="win"><form method="dialog"><h2 id="wt"></h2><p>All magnets placed. 🎉</p><button id="again">Play again</button> <button>Close</button></form></dialog>
+<li>On your turn, touch inside the thread, slide to aim and lift to drop.</li>
+<li>If magnets snap together, you take them all back.</li>
+<li>First to use all their magnets wins. Last player left also wins.</li>
+<li>Online: the host taps Play online, shares the link, then taps New game. Late joiners play the next game.</li></ol><button>Got it</button></form></dialog>
+<dialog id="win"><form method="dialog"><h2 id="wt"></h2><button id="again">Play again</button> <button>Close</button></form></dialog>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/peerjs/1.5.4/peerjs.min.js"></script>
 <script>
 const $=id=>document.getElementById(id),x=$('c').getContext('2d');
-let loop,mags,hands,turn,aim=null,busy=false,over=false;
+let loop=[],mags=[],players=[],turn=0,aim=null,busy=false,over=true,win='',msg='',shownWin='';
+let online=false,host=false,me=0,conns=[],link,invite='',pending=[],asked=new Set(),editing,sure=0,last=Date.now();
+const clean=t=>String(t||'').replace(/[<>&]/g,'').trim().slice(0,14);
+const load=k=>{try{return JSON.parse(localStorage.getItem(k))}catch(e){return null}};
+const keep=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}};
+let saved=load('roster')||[],mine=clean(load('mine'));
+const nm=i=>players[i]&&players[i].n||'Player '+(i+1);
+const guest=()=>online&&!host;
 function start(){
   const a=Math.random()*6,b=Math.random()*6;
   loop=[...Array(80)].map((_,i)=>{const t=i/80*Math.PI*2,r=255+22*Math.sin(3*t+a)+12*Math.sin(5*t+b);return[300+r*Math.cos(t),300+r*Math.sin(t)]});
-  hands=Array(online?conns.length+1:+$('n').value).fill(+$('m').value);
-  mags=[];asked={};turn=0;busy=over=false;aim=null;
-  names=online?[typed()[0],...conns.map(c=>c.n)]:typed();
-  say(`${nm(0)}, drop your first magnet.`);draw();
+  const h=+$('m').value;
+  players=online?[{n:mine||'Host',h},...conns.slice(0,5).map(c=>({n:c.n,h,c}))]:Array.from({length:+$('n').value},(_,i)=>({n:saved[i]||'',h}));
+  mags=[];turn=0;busy=over=false;aim=null;win='';pending=[];asked=new Set();
+  say(`${nm(0)}, you start.`);
 }
-let shown=false,names=[];
-const clean=t=>String(t).replace(/[<>&]/g,'').trim().slice(0,14);
-const typed=()=>$('names').value.split(',').map(clean);
-const nm=i=>names[i]||'Player '+(i+1);
-try{$('names').value=localStorage.getItem('names')||''}catch(e){}
-$('names').oninput=()=>{try{localStorage.setItem('names',$('names').value)}catch(e){}};
-$('names').addEventListener('input',()=>$('save').textContent='Save names');
-$('save').onclick=()=>{try{localStorage.setItem('names',$('names').value);$('save').textContent='Saved ✓'}catch(e){$('save').textContent='Could not save'}};
-let asked={},editing=0;
-function ask(i){
-  editing=i;asked[i]=true;
-  $('whot').textContent=`Player ${i+1}, your name?`;$('whon').value=names[i]||'';
-  if(!$('who').open)$('who').showModal();
+function say(t){msg=t;render();draw()}
+function render(){
+  $('msg').textContent=msg+(guest()?(me<0?' You join the next game.':` You are ${nm(me)}.`):'');
+  $('scores').innerHTML=players.map((p,i)=>`<span data-i="${i}" class="${i==turn&&!over?'on':''}">${nm(i)}: ${p.h} left</span>`).join('');
+  if(win&&win!==shownWin){$('wt').textContent=`${win} wins! 🎉`;$('again').hidden=guest();$('win').showModal()}
+  if(!win&&$('win').open)$('win').close();
+  shownWin=win;
+  maybeAsk();
 }
-function say(t){
-  const w=t.match(/^(.*) wins!/);
-  if(w&&!shown){$('wt').textContent=`${w[1]} wins!`;$('win').showModal()}
-  if(!w&&$('win').open)$('win').close();
-  shown=!!w;
-  if(online)t+=` (You are ${nm(me)}.)`.repeat(host?0:1);
-  $('msg').textContent=t;
-  $('scores').innerHTML=hands.map((h,i)=>`<span class="${i==turn?'on':''}">${nm(i)}: ${h} left</span>`).join('');
-  if(!online&&!over&&!busy&&!names[turn]&&!asked[turn])ask(turn);
+function maybeAsk(){
+  const p=players[turn];
+  if(!online&&!over&&!busy&&p&&!p.n&&!asked.has(p)&&!$('help').open&&!$('who').open){asked.add(p);edit(turn)}
 }
+function edit(i){
+  const self=i<0||guest()||(host&&i===0);
+  editing={p:players[i],self:online&&self,i};
+  $('whot').textContent=i<0?'Your name':`Name for ${nm(i)}`;
+  $('whon').value=online&&self?mine:players[i].n;
+  $('kick').hidden=i<0||guest()||over||players.length<2||(host&&i===0);
+  $('who').showModal();
+}
+function remove(p,why){
+  if(busy){pending.push([p,why]);return}
+  const i=players.indexOf(p);if(i<0||over)return;
+  const name=nm(i);
+  players.forEach((q,j)=>q.n=q.n||'Player '+(j+1));
+  players.splice(i,1);
+  if(!online){saved=players.map(q=>q.n);keep('roster',saved);$('n').value=Math.max(2,players.length)}
+  if(i<turn)turn--;turn%=players.length;
+  if(players.length<2){over=true;win=nm(0);say(`${name} ${why}. ${win} wins.`)}
+  else say(`${name} ${why}. ${nm(turn)}'s turn.`);
+}
+function flush(){pending.splice(0).forEach(a=>remove(...a))}
 function inside(px,py){
   let c=false;
   for(let i=0,j=79;i<80;j=i++){const[a,b]=loop[i],[d,e]=loop[j];if((b>py)!=(e>py)&&px<(d-a)*(py-b)/(e-b)+a)c=!c}
@@ -116,19 +130,21 @@ function click(){
   g.gain.setValueAtTime(.2,t);g.gain.exponentialRampToValueAtTime(.001,t+.07);
   o.connect(g).connect(audio.destination);o.start(t);o.stop(t+.08);
 }
-function pos(e){const r=$('c').getBoundingClientRect();return{x:(e.clientX-r.left)*600/r.width,y:(e.clientY-r.top)*600/r.height}}
-$('c').onpointerdown=e=>{if(busy||over||(online&&turn!==me))return;$('c').setPointerCapture(e.pointerId);aim={...pos(e),r:Math.random()*6.28};draw()};
+function pos(e){const r=$('c').getBoundingClientRect();return{x:(e.clientX-r.left)*600/r.width,y:(e.clientY-r.top)*600/r.height-(e.pointerType==='touch'?55:0)}}
+const myTurn=()=>!busy&&!over&&(!online||turn===me);
+$('c').onpointerdown=e=>{if(!myTurn())return;$('c').setPointerCapture(e.pointerId);aim={...pos(e),r:Math.random()*6.28};draw()};
 $('c').onpointermove=e=>{if(aim){Object.assign(aim,pos(e));draw()}};
 $('c').onpointercancel=()=>{aim=null;draw()};
 $('c').onpointerup=()=>{
   if(!aim)return;
   const m=aim;aim=null;
   try{audio=audio||new AudioContext();audio.resume()}catch(e){}
-  if(online&&!host){link.send({x:m.x,y:m.y,r:m.r});draw()}else drop(m);
+  if(!myTurn()){draw();return}
+  if(guest()){link.send({drop:{x:m.x,y:m.y,r:m.r}});draw()}else drop(m);
 };
 function drop(m){
-  if(!inside(m.x,m.y)){say('Keep it inside the string. Try again.');draw();return}
-  hands[turn]--;Object.assign(m,{k:.75+Math.random()*.5,vx:0,vy:0});mags.push(m);busy=true;simulate();
+  if(!inside(m.x,m.y)){say('Keep it inside the thread. Try again.');return}
+  players[turn].h--;Object.assign(m,{k:.75+Math.random()*.5,vx:0,vy:0});mags.push(m);busy=true;render();simulate();
 }
 // every pair pulls (1/d^3); friction holds a magnet until the pull beats it
 function simulate(){
@@ -164,71 +180,103 @@ function simulate(){
   })();
 }
 function finish(group){
-  const who=turn+1;let text;
-  mags.forEach(m=>m.vx=m.vy=0);
+  const mineMags=mags;mags.forEach(m=>m.vx=m.vy=0);
   if(group.length>1){
-    hands[turn]+=group.length;
-    text=`Snap! ${nm(turn)} takes ${group.length} magnets.`;
-    const mine=mags;
-    setTimeout(()=>{if(mags===mine){group.forEach(g=>mags.splice(mags.indexOf(g),1));next(text)}},700);
-    return;
-  }
-  if(!hands[turn]){over=true;busy=false;say(`${nm(turn)} wins! Tap New game to play again.`);draw();return}
-  next('Safe!');
+    players[turn].h+=group.length;
+    const text=`Snap! ${nm(turn)} takes ${group.length}.`;say(text);
+    setTimeout(()=>{if(mags===mineMags){group.forEach(g=>mags.splice(mags.indexOf(g),1));next(text)}},800);
+  }else if(!players[turn].h){busy=false;over=true;win=nm(turn);pending=[];say(`${win} wins!`)}
+  else next('Safe!');
 }
-function next(t){turn=(turn+1)%hands.length;busy=false;say(`${t} Pass to ${nm(turn)}.`);draw()}
-let online=false,host=false,me=0,conns=[],link,invite='';
+function next(t){turn=(turn+1)%players.length;busy=false;say(`${t} ${nm(turn)}'s turn.`);flush()}
+
 function send(){
-  const data={names,loop,mags:mags.map(({x,y,r})=>({x,y,r})),hands,turn,busy,over,msg:$('msg').textContent};
-  conns.forEach((c,i)=>c.open&&c.send({...data,me:i+1}));
+  const data={loop,mags:mags.map(({x,y,r})=>({x,y,r})),names:players.map((p,i)=>nm(i)),hands:players.map(p=>p.h),turn,busy,over,win,msg};
+  conns.forEach(c=>c.open&&c.send({...data,me:players.findIndex(p=>p.c===c)}));
 }
-function fail(){$('msg').textContent='Could not connect. Ask for a new link, or try another network.'}
+function lobby(t){if(over&&!win){players=[{n:mine||'Host',h:+$('m').value},...conns.map(c=>({n:c.n,h:+$('m').value,c}))];turn=0}say(t)}
+function gone(c,why){
+  const i=conns.indexOf(c);if(i<0)return;conns.splice(i,1);
+  const p=players.find(p=>p.c===c);
+  if(p&&!over)remove(p,why);else lobby(`${c.n||'A player'} ${why}.`);
+}
 function hostRoom(){
-  online=host=true;$('on').hidden=true;$('n').disabled=true;
-  const peer=new Peer();peer.on('error',fail);
-  peer.on('open',id=>{
-    invite=location.origin+location.pathname+'?room='+id;$('inv').hidden=false;
-    $('msg').textContent='Send the invite link. When everyone has joined, tap New game.';
-  });
-  over=true;
+  online=host=true;me=0;over=true;win='';mags=[];players=[];$('on').hidden=true;$('nl').hidden=true;
+  say('Connecting…');
+  const peer=new Peer();
+  peer.on('error',()=>say('Connection problem. Reload and try again, or try another network.'));
+  peer.on('disconnected',()=>peer.reconnect());
+  peer.on('open',id=>{invite=location.origin+location.pathname+'?room='+id;$('inv').hidden=false;lobby('Send the invite link, then tap New game.');if(!mine)edit(-1)});
   peer.on('connection',c=>{
     c.on('open',()=>{
-      if(conns.length>=5)return c.close();
-      conns.push(c);over=true;$('msg').textContent=`${conns.length+1} players here. Tap New game to start.`;send();
+      if(conns.length>=5){c.send({full:1});return}
+      c.seen=Date.now();c.n=clean(c.metadata)||'Friend '+(conns.length+1);conns.push(c);
+      lobby(`${c.n} joined.`);
     });
-    c.on('data',d=>{if(d.name!==undefined){c.n=clean(d.name);return}if(turn===conns.indexOf(c)+1&&!busy&&!over)drop({x:+d.x,y:+d.y,r:+d.r})});
-    c.on('close',()=>{const i=conns.indexOf(c);if(i<0)return;conns.splice(i,1);over=true;$('msg').textContent='A player left. Tap New game.';send()});
+    c.on('data',d=>{
+      c.seen=Date.now();
+      const p=players.find(p=>p.c===c);
+      if(d.name){c.n=clean(d.name)||c.n;if(p)p.n=c.n;say(msg)}
+      if(d.bye)gone(c,'left');
+      if(d.drop&&p&&players[turn]===p&&!busy&&!over)drop({x:+d.drop.x,y:+d.drop.y,r:+d.drop.r});
+    });
+    c.on('close',()=>gone(c,'left'));
   });
+  setInterval(()=>{
+    const now=Date.now(),slept=now-last>8000;last=now;
+    conns.slice().forEach(c=>{if(slept)c.seen=now;if(now-c.seen>15000)gone(c,'disconnected');else if(c.open)c.send({ping:1})});
+  },3000);
 }
 function join(room){
-  online=true;over=true;
-  ['n','m','go','on'].forEach(i=>$(i).closest('label,button').hidden=true);
-  $('msg').textContent='Joining…';
-  const peer=new Peer();peer.on('error',fail);
+  online=true;over=true;players=[];
+  ['nl','ml','go','on'].forEach(i=>$(i).hidden=true);
+  say('Joining…');
+  let seen=Date.now(),dead=false;
+  const lost=t=>{if(dead)return;dead=true;over=true;say(t)};
+  const peer=new Peer();
+  peer.on('error',()=>lost('Could not join. Ask the host for a new link.'));
   peer.on('open',()=>{
-    link=peer.connect(room,{reliable:true});
-    const hello=()=>link.send({name:typed()[0]});
-    link.on('open',hello);$('names').onchange=hello;
-    link.on('data',d=>{({names,loop,mags,hands,turn,busy,over,me}=d);say(d.msg);draw()});
-    link.on('close',()=>{over=true;$('msg').textContent='The host left the game.'});
+    link=peer.connect(room,{reliable:true,metadata:mine});
+    link.on('open',()=>{if(!mine)edit(-1);else say('Joined. Waiting for the host to start.')});
+    link.on('data',d=>{
+      seen=Date.now();
+      if(d.full)return lost('This room is full.');
+      if(d.kicked)return lost('The host removed you.');
+      if(d.ping||dead)return;
+      ({loop,mags,turn,busy,over,win,msg,me}=d);players=d.names.map((n,i)=>({n,h:d.hands[i]}));render();draw();
+    });
+    link.on('close',()=>lost('The host left the game.'));
+    setInterval(()=>{if(dead)return;if(Date.now()-seen>20000)lost('Lost the host. Reload to rejoin.');else if(link.open)link.send({ping:1})},3000);
   });
+  addEventListener('pagehide',()=>link&&link.open&&link.send({bye:1}));
 }
-$('go').onclick=()=>{if(host&&!conns.length){$('msg').textContent='Waiting for a friend to join.';return}start()};
-$('on').onclick=()=>{hostRoom()};
-$('inv').onclick=()=>navigator.clipboard.writeText(invite).then(()=>$('inv').textContent='Copied',()=>$('msg').textContent=invite);
-start();
-const room=new URLSearchParams(location.search).get('room');
-if(room)join(room);
-$('whook').onclick=()=>{
-  names[editing]=clean($('whon').value);$('who').close();
-  $('names').value=Array.from({length:hands.length},(_,i)=>names[i]||'').join(', ').replace(/(, )+$/,'');
-  try{localStorage.setItem('names',$('names').value)}catch(e){}
-  if($('names').onchange)$('names').onchange();
-  if(!over&&!busy)say(`${nm(turn)}, your turn.`);
+$('ok').onclick=()=>{
+  const n=clean($('whon').value),{p,self,i}=editing;$('who').close();
+  if(self){mine=n;keep('mine',n);if(guest()){if(n)link.send({name:n});return}if(players[0])players[0].n=n||'Host'}
+  else if(p){p.n=n;if(!online){saved[i]=n;keep('roster',saved)}else if(p.c)p.c.n=n}
+  say(over?msg:`${nm(turn)}'s turn.`);
 };
-$('whoskip').onclick=()=>$('who').close();
-$('scores').onclick=e=>{const i=[...$('scores').children].indexOf(e.target);if(!online&&i>=0&&!busy)ask(i)};
+$('no').onclick=()=>$('who').close();
+$('kick').onclick=()=>{
+  const p=editing.p;$('who').close();
+  if(p.c){const c=p.c;conns.splice(conns.indexOf(c),1);c.send({kicked:1});setTimeout(()=>c.close(),500)}
+  remove(p,'was removed');
+};
+$('scores').onclick=e=>{const i=e.target.dataset.i;if(i===undefined||busy)return;if(!guest()||+i===me)edit(+i)};
+$('go').onclick=()=>{
+  if(host&&!conns.length)return say('Waiting for a friend to join.');
+  if(!over&&mags.length&&Date.now()-sure>3000){sure=Date.now();$('go').textContent='Tap again to restart';setTimeout(()=>$('go').textContent='New game',3000);return}
+  sure=0;$('go').textContent='New game';start();
+};
+$('n').onchange=$('m').onchange=()=>{if(!online&&!mags.length)start()};
+$('on').onclick=hostRoom;
+$('inv').onclick=()=>navigator.clipboard.writeText(invite).then(()=>$('inv').textContent='Copied',()=>say(invite));
 $('hb').onclick=()=>$('help').showModal();
-$('again').onclick=()=>{if(!$('go').hidden)$('go').click()};
+$('help').onclose=maybeAsk;
+$('again').onclick=()=>$('go').click();
+$('on').hidden=typeof Peer==='undefined';
+const room=new URLSearchParams(location.search).get('room');
 $('help').showModal();
+start();
+if(room&&typeof Peer!=='undefined')join(room);
 </script>
